@@ -8,7 +8,7 @@ async = require 'async'
 db = require '../../lib/db'
 request = require 'superagent'
 async = require 'async'
-bcrypt = require 'bcryptjs'
+crypto = require 'crypto'
 { ObjectId } = require 'mongodb-legacy'
 { ARTSY_URL, SALT, API_URL } = process.env
 jwtDecode = require 'jwt-decode'
@@ -21,34 +21,32 @@ jwtDecode = require 'jwt-decode'
 
 @fromAccessToken = (accessToken, callback) ->
   # Find via access token from DB if they exist
-  bcrypt.hash accessToken, SALT, (err, encryptedAccessToken) ->
+  db.collection('users').findOne { access_token: hashAccessToken(accessToken) }, (err, user) ->
     return callback err if err
-    db.collection('users').findOne { access_token: encryptedAccessToken }, (err, user) ->
-      return callback err if err
-      if user
-        # Compare the user's partner access from the database vs JWT token to see if it needs a refresh
-        savedPartnerIds = user.partner_ids.map((a) => a.toString())
-        latestPartnerIds = jwtDecode(accessToken)?.partner_ids or []
-        if _.isEqual(savedPartnerIds, latestPartnerIds)
-          # Also re-check channel membership in case access was granted since last login
-          return db.collection('channels').find({user_ids: new ObjectId(user._id)}).toArray (err, channels) ->
-            return callback err if err
-            latestChannelIds = _.pluck channels, '_id'
-            savedChannelIdsSorted = user.channel_ids.map((a) -> a.toString()).sort()
-            latestChannelIdsSorted = latestChannelIds.map((a) -> a.toString()).sort()
-            return callback null, user if _.isEqual(savedChannelIdsSorted, latestChannelIdsSorted)
-            db.collection('users').updateOne { _id: user._id }, { $set: { channel_ids: latestChannelIds } }, (err) ->
-              return callback err if err
-              user.channel_ids = latestChannelIds
-              callback null, user
-      # Otherwise fetch data from Gravity and flatten it into a Positron user
-      request
-        .get("#{ARTSY_URL}/api/v1/me")
-        .set('X-Access-Token': accessToken)
-        .end (err, results) ->
+    if user
+      # Compare the user's partner access from the database vs JWT token to see if it needs a refresh
+      savedPartnerIds = user.partner_ids.map((a) => a.toString())
+      latestPartnerIds = jwtDecode(accessToken)?.partner_ids or []
+      if _.isEqual(savedPartnerIds, latestPartnerIds)
+        # Also re-check channel membership in case access was granted since last login
+        return db.collection('channels').find({user_ids: new ObjectId(user._id)}).toArray (err, channels) ->
           return callback err if err
-          user = results.body
-          save user, accessToken, callback
+          latestChannelIds = _.pluck channels, '_id'
+          savedChannelIdsSorted = user.channel_ids.map((a) -> a.toString()).sort()
+          latestChannelIdsSorted = latestChannelIds.map((a) -> a.toString()).sort()
+          return callback null, user if _.isEqual(savedChannelIdsSorted, latestChannelIdsSorted)
+          db.collection('users').updateOne { _id: user._id }, { $set: { channel_ids: latestChannelIds } }, (err) ->
+            return callback err if err
+            user.channel_ids = latestChannelIds
+            callback null, user
+    # Otherwise fetch data from Gravity and flatten it into a Positron user
+    request
+      .get("#{ARTSY_URL}/api/v1/me")
+      .set('X-Access-Token': accessToken)
+      .end (err, results) ->
+        return callback err if err
+        user = results.body
+        save user, accessToken, callback
 
 #
 # Persistance
@@ -61,22 +59,16 @@ jwtDecode = require 'jwt-decode'
       save user.body, accessToken, callback
 
 save = (user, accessToken, callback) ->
-  async.parallel [
-    (cb) ->
-      db.collection('channels').find({user_ids: new ObjectId(user.id)}).toArray cb
-    (cb) ->
-      bcrypt.hash accessToken, SALT, cb
-  ], (err, results) ->
+  db.collection('channels').find({user_ids: new ObjectId(user.id)}).toArray (err, channels) ->
     return callback err if err
     partner_ids = jwtDecode(accessToken)?.partner_ids or []
     user.partner_ids = _.map partner_ids, (id) -> new ObjectId(id)
-    user.channel_ids = _.pluck results[0], '_id'
-    encryptedAccessToken = results[1]
+    user.channel_ids = _.pluck channels, '_id'
     data = {
       name: user.name
       email: user.email
       type: user.type
-      access_token: encryptedAccessToken
+      access_token: hashAccessToken(accessToken)
       partner_ids: user.partner_ids
       channel_ids: user.channel_ids
     }
@@ -85,6 +77,10 @@ save = (user, accessToken, callback) ->
 #
 # Utility
 #
+# bcrypt only reads the first 72 bytes, which a forged JWT can copy from a real one.
+@hashAccessToken = hashAccessToken = (accessToken) ->
+  crypto.createHmac('sha256', SALT).update(accessToken).digest('hex')
+
 @hasChannelAccess = (user, channel_id) ->
   return false unless user
 

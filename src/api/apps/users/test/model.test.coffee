@@ -59,11 +59,23 @@ describe 'User', ->
       user = _.extend {}, fixtures().users, {
         name: 'Kana Abe'
         partner_ids: ['5086df098523e60002000012']
-        access_token: '$2a$10$PJrPMBadu1NPdmnshBgFbeZG5cyzJHBLK8D73niNWb7bPz5GyKH.u'
+        access_token: User.hashAccessToken 'foobar'
       }
       db.collection('users').insertOne user, (err, result) ->
         User.fromAccessToken 'foobar', (err, user) ->
           user.name.should.equal 'Kana Abe'
+          done()
+
+    it 'does not match a cached user on a token that only shares a 72-byte prefix', (done) ->
+      prefix = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI1OTRkNDUwZmEwOWE2NzU3OTk1NjBkMDIiLCJzYWx'
+      user = _.extend {}, fixtures().users, {
+        name: 'Kana Abe'
+        partner_ids: ['5086df098523e60002000012']
+        access_token: User.hashAccessToken prefix + 'real-payload.real-signature'
+      }
+      db.collection('users').insertOne user, ->
+        User.fromAccessToken prefix + 'forged-payload.', (err, user) ->
+          user.name.should.equal 'Craig Spaeth'
           done()
 
     it 'creates a user if there is no user', (done) ->
