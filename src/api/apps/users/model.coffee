@@ -77,7 +77,8 @@ save = (user, accessToken, callback) ->
 #
 # Utility
 #
-# bcrypt only reads the first 72 bytes, which a forged JWT can copy from a real one.
+# Must cover the whole token: anything that hashes only a prefix (e.g. bcrypt, which
+# stops at 72 bytes) lets a forged token reuse a real user's cache entry (PHIRE-3710).
 @hashAccessToken = hashAccessToken = (accessToken) ->
   crypto.createHmac('sha256', SALT).update(accessToken).digest('hex')
 
