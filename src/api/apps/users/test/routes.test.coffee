@@ -4,6 +4,9 @@ sinon = require 'sinon'
 rewire = require 'rewire'
 routes = rewire '../routes'
 { ObjectId } = require 'mongodb-legacy'
+{ db, empty } = require '../../../test/helpers/db'
+express = require 'express'
+gravity = require('@artsy/antigravity').server
 
 describe 'routes', ->
 
@@ -46,3 +49,35 @@ describe 'routes', ->
       u = _.extend fixtures().users, _id: new ObjectId('5086df098523e60002000012')
       @User.fromAccessToken.args[0][1] null, u
       @req.query.author_id.should.equal u._id.toString()
+
+  describe '#setUser with the real user cache', ->
+
+    beforeEach (done) ->
+      @User.fromAccessToken.restore()
+      @Model = rewire '../model'
+      @Model.__set__ 'ARTSY_URL', 'http://localhost:5000/__gravity'
+      @Model.__set__ 'jwtDecode', sinon.stub().returns { partner_ids: [] }
+      routes.__set__ 'User', @Model
+      app = express()
+      app.use '/__gravity', gravity
+      empty => @server = app.listen 5000, -> done()
+
+    afterEach (done) ->
+      routes.__set__ 'User', @User
+      sinon.stub @User, 'fromAccessToken'
+      @server.close -> done()
+
+    it 'does not give a forged token with a shared 72-char prefix the cached user', (done) ->
+      prefix = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI1OTRkNDUwZmEwOWE2NzU3OTk1NjBkMDIiLCJzYWx'
+      realReq = { query: {}, body: {}, params: {}, accessToken: prefix + 'real-payload.real-signature' }
+      routes.setUser realReq, @res, (err) =>
+        return done err if err
+        # Mark the cached row so it can be told apart from the Gravity-sourced user
+        db.collection('users').updateMany {}, { $set: { name: 'Cached Real User', type: 'CachedType' } }, (err) =>
+          return done err if err
+          forgedReq = { query: {}, body: {}, params: {}, accessToken: prefix + 'forged-payload.' }
+          routes.setUser forgedReq, @res, (err) ->
+            return done err if err
+            forgedReq.user.name.should.equal 'Craig Spaeth'
+            forgedReq.user.type.should.not.equal 'CachedType'
+            done()

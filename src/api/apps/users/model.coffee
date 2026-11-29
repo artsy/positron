@@ -13,6 +13,11 @@ crypto = require 'crypto'
 { ARTSY_URL, SALT, API_URL } = process.env
 jwtDecode = require 'jwt-decode'
 
+# SALT is the HMAC key for the token hash: refuse to boot without one (an empty key is
+# accepted by createHmac but protects nothing).
+unless typeof SALT is 'string' and SALT.length > 0
+  throw new Error 'SALT must be set to a non-empty string'
+
 #
 # Retrieval
 #

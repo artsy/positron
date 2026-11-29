@@ -66,17 +66,19 @@ describe 'User', ->
           user.name.should.equal 'Kana Abe'
           done()
 
-    it 'does not match a cached user on a token that only shares a 72-byte prefix', (done) ->
+    it 'does not serve a cached user to a different token sharing the same 72-char prefix', (done) ->
       prefix = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI1OTRkNDUwZmEwOWE2NzU3OTk1NjBkMDIiLCJzYWx'
-      user = _.extend {}, fixtures().users, {
-        name: 'Kana Abe'
-        partner_ids: ['5086df098523e60002000012']
-        access_token: User.hashAccessToken prefix + 'real-payload.real-signature'
-      }
-      db.collection('users').insertOne user, ->
-        User.fromAccessToken prefix + 'forged-payload.', (err, user) ->
-          user.name.should.equal 'Craig Spaeth'
-          done()
+      prefix.length.should.equal 72
+      # Populate the cache through the public path with the "real" token
+      User.fromAccessToken prefix + 'real-payload.real-signature', (err) ->
+        return done err if err
+        # Mark the cached row so we can tell it apart from a Gravity-sourced user
+        db.collection('users').updateMany {}, { $set: { name: 'Cached Real User' } }, (err) ->
+          return done err if err
+          User.fromAccessToken prefix + 'forged-payload.', (err, user) ->
+            return done err if err
+            user.name.should.equal 'Craig Spaeth'
+            done()
 
     it 'creates a user if there is no user', (done) ->
       User.fromAccessToken 'foobar', (err, user) ->
