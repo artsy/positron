@@ -7,17 +7,27 @@ const db = require("api/lib/db.coffee")
 const INVALID_THRESHOLD = 10 // in minutes
 
 const schema = Joi.object().keys({
-  timestamp: Joi.date(),
-  user: Joi.object().keys({
-    id: Joi.string().objectid(),
-    name: Joi.string().default(""),
-  }),
-  article: Joi.string().objectid(),
-  channel: Joi.object().keys({
-    id: Joi.string().objectid(),
-    name: Joi.string(),
-    type: Joi.string(),
-  }),
+  timestamp: Joi.date().required(),
+  user: Joi.object()
+    .keys({
+      id: Joi.string()
+        .objectid()
+        .required(),
+      name: Joi.string().default(""),
+    })
+    .required(),
+  article: Joi.string()
+    .objectid()
+    .required(),
+  channel: Joi.object()
+    .keys({
+      id: Joi.string()
+        .objectid()
+        .required(),
+      name: Joi.string(),
+      type: Joi.string(),
+    })
+    .required(),
 })
 
 const querySchema = {
@@ -56,35 +66,36 @@ export const where = (input, callback) => {
 
 export const save = (inputData, callback) => {
   const id = inputData.id
-  inputData = omit(inputData, "id", "_id")
 
-  Joi.validate(inputData, schema, {}, (err, input) => {
+  // ids come straight from websocket payloads, so reject operator objects
+  if (id != null && typeof id !== "string") {
+    return callback(new Error("Invalid session id"))
+  }
+
+  Joi.validate(omit(inputData, "id", "_id"), schema, (err, input) => {
     if (err) {
-      callback(err)
+      return callback(err)
     }
 
-    const data = {
-      ...omit(inputData, "id"),
-      _id: id,
-    }
+    // Joi casts the date and objectids; store the plain strings we always have
+    const doc = JSON.parse(JSON.stringify(input))
+    const sessions = db.collection("sessions")
+    const find = _id => (err, res) =>
+      err
+        ? callback(err)
+        : sessions.findOne({ _id: _id || res.insertedId }, callback)
 
-    if (data._id)
-      db.collection("sessions").updateOne(
-        { _id: data._id },
-        { $set: inputData },
-        (err, res) => {
-          db.collection("sessions").findOne({ _id: data._id }, callback)
-        }
-      )
-    else
-      db.collection("sessions").insertOne(inputData, (err, res) => {
-        db.collection("sessions").findOne({ _id: res.insertedId }, callback)
-      })
+    if (id) sessions.updateOne({ _id: id }, { $set: doc }, find(id))
+    else sessions.insertOne(doc, find())
   })
 }
 
 export const destroy = (id, callback) => {
-  db.collection("sessions").deleteOne({ _id: id }, (err, data) => {
+  if (typeof id !== "string") {
+    return callback(new Error("Invalid session id"))
+  }
+
+  db.collection("sessions").deleteOne({ _id: id }, err => {
     callback(err, { _id: id })
   })
 }
