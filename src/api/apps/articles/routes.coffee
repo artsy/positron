@@ -2,16 +2,21 @@ _ = require 'underscore'
 { present, presentCollection } = Article = require './model'
 { setUser } = require '../users/routes'
 User = require '../users/model.coffee'
+Joi = require '../../lib/joi.coffee'
+
+# Coerce like Article.where does (case-insensitive); invalid values stay raw and fail its validation.
+bool = (v) -> Joi.validate(v, Joi.boolean()).value
 
 
 # GET /api/articles
 @index = (req, res, next) ->
-  if (req.query.published is 'false' or req.query.scheduled is 'true') and not req.query.channel_id
+  unpublished = bool(req.query.published) is false or bool(req.query.scheduled) is true
+  if unpublished and not req.query.channel_id
     return res.sendError(401, 'Must pass channel_id to view unpublished articles. Or pass ' +
       'published=true to only view published articles.')
 
   access = User.hasChannelAccess req.user, req.query.channel_id
-  if (req.query.published is 'false' or req.query.scheduled is 'true') and not access
+  if unpublished and not access
     return res.sendError(401,
       'Must be a member of this channel to view unpublished articles. ' +
       'Pass published=true to only view published articles.')

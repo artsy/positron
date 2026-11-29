@@ -396,6 +396,46 @@ describe("articles endpoints", () => {
         }
       ))
 
+    describe("case-variant unpublished queries as anonymous", () => {
+      const channelId = "5086df098523e60002000012"
+      beforeEach(done =>
+        fabricate(
+          "articles",
+          [{ title: "Secret Draft", published: false }],
+          done
+        )
+      )
+
+      it("denies published=False without channel_id", done =>
+        request.get(url(`/articles?published=False`)).end((error, res) => {
+          error.message.should.containEql("Unauthorized")
+          res.body.message.should.containEql("published=true")
+          done()
+        }))
+
+      it("denies published=FALSE with a channel_id", done =>
+        request
+          .get(url(`/articles?published=FALSE&channel_id=${channelId}`))
+          .end((error, res) => {
+            error.message.should.containEql("Unauthorized")
+            res.body.message.should.containEql("Must be a member")
+            done()
+          }))
+
+      const malformed = [
+        ["a leading space", `published=%20false`],
+        ["a duplicated param", `published=true&published=False`],
+      ]
+      malformed.forEach(([name, qs]) => {
+        it(`rejects ${name} and leaks no drafts`, done =>
+          request.get(url(`/articles?${qs}`)).end((error, res) => {
+            error.status.should.equal(403)
+            JSON.stringify(res.body).should.not.containEql("Secret Draft")
+            done()
+          }))
+      })
+    })
+
     it("gets a single article", done => {
       fabricate(
         "articles",

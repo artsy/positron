@@ -71,6 +71,44 @@ describe("routes", () => {
       )
     })
 
+    const unpublishedQueries = [
+      { published: "False" },
+      { published: "FALSE" },
+      { published: "fAlSe" },
+      { scheduled: "True" },
+      { scheduled: "TRUE" },
+    ]
+    unpublishedQueries.forEach(query => {
+      it(`requires channel_id for ${JSON.stringify(query)}`, () => {
+        req.query = { ...query }
+        routes.index(req, res, next)
+        res.sendError.args[0][0].should.equal(401)
+        res.sendError.args[0][1].should.containEql(
+          "Must pass channel_id to view unpublished articles"
+        )
+        Article.where.called.should.equal(false)
+      })
+
+      it(`requires channel access for ${JSON.stringify(query)}`, () => {
+        User.hasChannelAccess = sinon.stub().returns(false)
+        req.query = { ...query, channel_id: "123456" }
+        routes.index(req, res, next)
+        res.sendError.args[0][0].should.equal(401)
+        res.sendError.args[0][1].should.containEql(
+          "Must be a member of this channel"
+        )
+        Article.where.called.should.equal(false)
+      })
+    })
+
+    it("allows published=False for a channel member", () => {
+      User.hasChannelAccess = sinon.stub().returns(true)
+      req.query = { published: "False", channel_id: "123456" }
+      routes.index(req, res, next)
+      res.sendError.called.should.equal(false)
+      Article.where.called.should.equal(true)
+    })
+
     it("allows unpublished for a channel member", () => {
       User.hasChannelAccess = sinon.stub().returns(true)
       req.query.published = "false"
