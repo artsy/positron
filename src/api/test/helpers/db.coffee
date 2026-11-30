@@ -1,8 +1,7 @@
 _ = require 'underscore'
 path = require 'path'
 fs = require 'fs'
-bcrypt = require 'bcryptjs'
-{ SALT } = process.env
+{ hashAccessToken } = require '../../apps/users/model'
 
 @fixtures = fixtures = require '../../../test/helpers/fixtures'
 @db = require '../../lib/db'
@@ -25,7 +24,7 @@ bcrypt = require 'bcryptjs'
 
 fixturize = (collection, data) ->
   data = _.extend fixtures()[collection], data
-  data.access_token = bcrypt.hashSync(data.access_token, SALT) if data.access_token
+  data.access_token = hashAccessToken(data.access_token) if data.access_token
   data
 
 @empty = (callback) =>
