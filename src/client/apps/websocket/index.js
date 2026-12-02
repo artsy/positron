@@ -1,6 +1,6 @@
 import { messageTypes } from "./messageTypes"
-import Session from "client/models/session"
-import Sessions from "client/collections/sessions"
+import { promisify } from "util"
+import { destroy, save, where } from "api/apps/sessions/model"
 
 const {
   articlesRequested,
@@ -10,15 +10,18 @@ const {
   userCurrentlyEditing,
 } = messageTypes
 
-export let sessions = new Sessions()
+const whereAsync = promisify(where)
+const saveAsync = promisify(save)
+const destroyAsync = promisify(destroy)
 
 export const getSessionsForChannel = (channel, callback) => {
-  return sessions.fetch().then(data => {
+  return whereAsync({}).then(data => {
     const filteredSessions = {}
 
     for (let session of data) {
       session.id = session._id
-      if (channel.id === session.channel.id) {
+      // legacy docs may lack a channel
+      if (session.channel && channel.id === session.channel.id) {
         filteredSessions[session.id] = session
       }
     }
@@ -74,15 +77,14 @@ export const onUserStartedEditing = ({ io, socket }, data) => {
       channel,
     }
 
-    const model = new Session(newSession)
-    model.save()
+    return saveAsync(newSession).then(() => {
+      io.sockets.emit(userStartedEditing, {
+        type: data.type,
+        payload: newSession,
+      })
 
-    io.sockets.emit(userStartedEditing, {
-      type: data.type,
-      payload: newSession,
+      return newSession
     })
-
-    return newSession
   })
 }
 
@@ -93,13 +95,13 @@ export const onUserCurrentlyEditing = ({ io, socket }, data) => {
       return
     }
     sessions[article].timestamp = timestamp
-    new Session(sessions[article]).save()
-    const event = articlesRequested
 
-    return io.sockets.emit(event, {
-      type: "EDITED_ARTICLES_RECEIVED",
-      payload: sessions[article],
-    })
+    return saveAsync(sessions[article]).then(() =>
+      io.sockets.emit(articlesRequested, {
+        type: "EDITED_ARTICLES_RECEIVED",
+        payload: sessions[article],
+      })
+    )
   })
 }
 
@@ -123,27 +125,39 @@ export const onUserStoppedEditing = ({ io, socket }, data) => {
       return
     }
 
-    return new Session(currentSession).destroy({
-      success: () => {
-        io.sockets.emit(userStoppedEditing, {
-          type: data.type,
-          payload: {
-            article,
-          },
-        })
-      },
+    return (currentSession
+      ? destroyAsync(currentSession.id)
+      : Promise.resolve()
+    ).then(() => {
+      io.sockets.emit(userStoppedEditing, {
+        type: data.type,
+        payload: {
+          article,
+        },
+      })
     })
   })
 }
 
+// A malformed payload or stored doc must not take the process down
+const safely = handler => (...args) => {
+  try {
+    Promise.resolve(handler(...args)).catch(err =>
+      console.error("[socket] handler error:", err)
+    )
+  } catch (err) {
+    console.error("[socket] handler error:", err)
+  }
+}
+
 function addListenersToSocket({ io, socket }) {
-  socket.on(articlesRequested, onArticlesRequested.bind(this, { io, socket }))
-  socket.on(userStartedEditing, onUserStartedEditing.bind(this, { io, socket }))
-  socket.on(userStoppedEditing, onUserStoppedEditing.bind(this, { io, socket }))
-  socket.on(
-    userCurrentlyEditing,
-    onUserCurrentlyEditing.bind(this, { io, socket })
-  )
+  const on = (type, handler) =>
+    socket.on(type, safely(handler.bind(this, { io, socket })))
+
+  on(articlesRequested, onArticlesRequested)
+  on(userStartedEditing, onUserStartedEditing)
+  on(userStoppedEditing, onUserStoppedEditing)
+  on(userCurrentlyEditing, onUserCurrentlyEditing)
 }
 
 export const init = io => {
