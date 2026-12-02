@@ -803,6 +803,9 @@ describe("Article Persistence", () => {
           title: "foo article",
           published: true,
           channel_id: "5086df098523e60002000018",
+          // visible_to_public requires content; this used to come from a fixture
+          // that save() wrongly matched via find(null)
+          sections: [{ type: "text", body: "<p>foo</p>" }],
         },
         "foo",
         {},
