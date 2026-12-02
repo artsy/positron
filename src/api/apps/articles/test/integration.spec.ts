@@ -418,8 +418,7 @@ describe("articles endpoints", () => {
           "articles",
           [{ title: "Secret Draft", published: false }],
           done
-        )
-      )
+        ))
 
       it("denies published=False without channel_id", done =>
         request.get(url(`/articles?published=False`)).end((error, res) => {
@@ -445,7 +444,8 @@ describe("articles endpoints", () => {
         it(`rejects ${name} and leaks no drafts`, done =>
           request.get(url(`/articles?${qs}`)).end((error, res) => {
             error.status.should.equal(403)
-            JSON.stringify(res.body).should.not.containEql("Secret Draft")
+            const text: any = JSON.stringify(res.body)
+            text.should.not.containEql("Secret Draft")
             done()
           }))
       })
