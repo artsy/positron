@@ -226,7 +226,9 @@ export const save = (input, accessToken, options, callback) => {
     // Find the original article or create an empty one
     const articleId =
       input.id || input._id ? (input.id || input._id).toString() : null
-    find(articleId, (err, article) => {
+    // find(null) would match any article without slugs, so skip the lookup
+    const findExisting = articleId ? find : (_id, cb) => cb(null, null)
+    findExisting(articleId, (err, article) => {
       if (article == null) {
         article = {}
       }

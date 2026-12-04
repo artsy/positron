@@ -12,6 +12,21 @@ const {
   url,
 } = require("../../../test/helpers/server.coffee")
 
+// Makes `user` a non-admin member of the given channels (membership is synced
+// from the channels collection on every authenticated request)
+const makeMember = (user, channelIds, callback) =>
+  db
+    .collection("users")
+    .updateOne({ _id: user._id }, { $set: { type: "User" } })
+    .then(() =>
+      fabricate(
+        "channels",
+        channelIds.map(id => ({ _id: new ObjectId(id), user_ids: [user._id] })),
+        callback
+      )
+    )
+    .catch(callback)
+
 describe("articles endpoints", () => {
   let user
   let token
@@ -396,6 +411,46 @@ describe("articles endpoints", () => {
         }
       ))
 
+    describe("case-variant unpublished queries as anonymous", () => {
+      const channelId = "5086df098523e60002000012"
+      beforeEach(done =>
+        fabricate(
+          "articles",
+          [{ title: "Secret Draft", published: false }],
+          done
+        ))
+
+      it("denies published=False without channel_id", done =>
+        request.get(url(`/articles?published=False`)).end((error, res) => {
+          error.message.should.containEql("Unauthorized")
+          res.body.message.should.containEql("published=true")
+          done()
+        }))
+
+      it("denies published=FALSE with a channel_id", done =>
+        request
+          .get(url(`/articles?published=FALSE&channel_id=${channelId}`))
+          .end((error, res) => {
+            error.message.should.containEql("Unauthorized")
+            res.body.message.should.containEql("Must be a member")
+            done()
+          }))
+
+      const malformed = [
+        ["a leading space", `published=%20false`],
+        ["a duplicated param", `published=true&published=False`],
+      ]
+      malformed.forEach(([name, qs]) => {
+        it(`rejects ${name} and leaks no drafts`, done =>
+          request.get(url(`/articles?${qs}`)).end((error, res) => {
+            error.status.should.equal(403)
+            const text: any = JSON.stringify(res.body)
+            text.should.not.containEql("Secret Draft")
+            done()
+          }))
+      })
+    })
+
     it("gets a single article", done => {
       fabricate(
         "articles",
@@ -462,35 +517,48 @@ describe("articles endpoints", () => {
     })
 
     it("updates an article", done => {
-      fabricate(
-        "articles",
-        [
-          { title: "Flowers on Flowers" },
-          {
-            title: "Cows on the prarie",
-            _id: new ObjectId("5086df098523e60002000012"),
-            partner_channel_id: new ObjectId("5086df098523e60002000012"),
-          },
-        ],
-        (err, _articles) => {
-          if (err) {
-            done(err)
+      // Not an admin: membership of the stored and the target channel is what
+      // authorizes this request
+      makeMember(
+        user,
+        ["5086df098523e60002000012", "5086df098523e60002000013"],
+        memberErr => {
+          if (memberErr) {
+            return done(memberErr)
           }
-          request
-            .put(url(`/articles/5086df098523e60002000012`))
-            .send({
-              title: "Hellow Wrld",
-              author_id: "5086df098523e60002000012",
-              channel_id: "5086df098523e60002000013",
-            })
-            .set({ "X-Access-Token": token })
-            .end((error, res) => {
-              if (error) {
-                done(error)
+          fabricate(
+            "articles",
+            [
+              { title: "Flowers on Flowers" },
+              {
+                title: "Cows on the prarie",
+                _id: new ObjectId("5086df098523e60002000012"),
+                // The fixture default channel_id would win over partner_channel_id
+                channel_id: new ObjectId("5086df098523e60002000012"),
+                partner_channel_id: new ObjectId("5086df098523e60002000012"),
+              },
+            ],
+            (err, _articles) => {
+              if (err) {
+                done(err)
               }
-              res.body.title.should.equal("Hellow Wrld")
-              done()
-            })
+              request
+                .put(url(`/articles/5086df098523e60002000012`))
+                .send({
+                  title: "Hellow Wrld",
+                  author_id: "5086df098523e60002000012",
+                  channel_id: "5086df098523e60002000013",
+                })
+                .set({ "X-Access-Token": token })
+                .end((error, res) => {
+                  if (error) {
+                    done(error)
+                  }
+                  res.body.title.should.equal("Hellow Wrld")
+                  done()
+                })
+            }
+          )
         }
       )
     })
@@ -524,6 +592,142 @@ describe("articles endpoints", () => {
                 count.should.equal(1)
                 done()
               })
+            })
+        }
+      )
+    })
+  })
+  describe("as a non-admin member of a different channel", () => {
+    const channelA = "5086df098523e60002000a01"
+    const channelB = "5086df098523e60002000b01"
+    const victimId = "5086df098523e60002000c01"
+    const normieToken =
+      "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCIsInR5cGUiOiJVc2VyIn0.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwidHlwZSI6IlVzZXIiLCJwYXJ0bmVyX2lkcyI6W10sImlhdCI6MTUxNjIzOTAyMn0.1ONei7j20cbeusjWiUvTt-CTDCdpewnj3mbmIA_-Hbs"
+
+    const victim = () =>
+      db.collection("articles").findOne({ _id: new ObjectId(victimId) })
+
+    beforeEach(done => {
+      fabricate(
+        "users",
+        {
+          type: "User",
+          name: "Mallory",
+          access_token: normieToken,
+          has_partner_access: false,
+          _id: undefined,
+        },
+        (err, mallory) => {
+          if (err) {
+            return done(err)
+          }
+          // Mallory belongs to channel B only; the victim article is in A
+          fabricate(
+            "channels",
+            [
+              { _id: new ObjectId(channelA), user_ids: [] },
+              { _id: new ObjectId(channelB), user_ids: [mallory._id] },
+            ],
+            chErr => {
+              if (chErr) {
+                return done(chErr)
+              }
+              fabricate(
+                "articles",
+                [
+                  {
+                    _id: new ObjectId(victimId),
+                    title: "Victim draft",
+                    channel_id: new ObjectId(channelA),
+                    published: false,
+                  },
+                ],
+                done
+              )
+            }
+          )
+        }
+      )
+    })
+
+    it("cannot overwrite or move another channel's article with PUT", done => {
+      request
+        .put(url(`/articles/${victimId}`))
+        .set({ "X-Access-Token": normieToken })
+        .send({ id: victimId, channel_id: channelB, title: "overwritten" })
+        .end(async (err, res) => {
+          try {
+            err.status.should.equal(401)
+            res.body.message.should.equal("Unauthorized")
+            const doc = await victim()
+            doc.title.should.equal("Victim draft")
+            doc.channel_id.toString().should.equal(channelA)
+            done()
+          } catch (e) {
+            done(e)
+          }
+        })
+    })
+
+    it("cannot overwrite the URL article with PUT even without a body id", done => {
+      request
+        .put(url(`/articles/${victimId}`))
+        .set({ "X-Access-Token": normieToken })
+        .send({ channel_id: channelB, title: "overwritten" })
+        .end(async (err, _res) => {
+          try {
+            err.status.should.equal(401)
+            ;(await victim()).title.should.equal("Victim draft")
+            done()
+          } catch (e) {
+            done(e)
+          }
+        })
+    })
+
+    it("cannot overwrite another channel's article via POST with a body id", done => {
+      request
+        .post(url(`/articles`))
+        .set({ "X-Access-Token": normieToken })
+        .send({ id: victimId, channel_id: channelB, title: "overwritten" })
+        .end(async (err, res) => {
+          try {
+            if (err) {
+              return done(err)
+            }
+            res.body.title.should.equal("overwritten")
+            res.body.id.should.not.equal(victimId)
+            const doc = await victim()
+            doc.title.should.equal("Victim draft")
+            doc.channel_id.toString().should.equal(channelA)
+            done()
+          } catch (e) {
+            done(e)
+          }
+        })
+    })
+
+    it("cannot pull its own article into another channel it does not belong to", done => {
+      fabricate(
+        "articles",
+        [
+          {
+            _id: new ObjectId("5086df098523e60002000c02"),
+            title: "Mine",
+            channel_id: new ObjectId(channelB),
+          },
+        ],
+        err => {
+          if (err) {
+            return done(err)
+          }
+          request
+            .put(url(`/articles/5086df098523e60002000c02`))
+            .set({ "X-Access-Token": normieToken })
+            .send({ channel_id: channelA, title: "moved" })
+            .end((putErr, _res) => {
+              putErr.status.should.equal(401)
+              done()
             })
         }
       )

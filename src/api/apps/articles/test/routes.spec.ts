@@ -71,6 +71,44 @@ describe("routes", () => {
       )
     })
 
+    const unpublishedQueries = [
+      { published: "False" },
+      { published: "FALSE" },
+      { published: "fAlSe" },
+      { scheduled: "True" },
+      { scheduled: "TRUE" },
+    ]
+    unpublishedQueries.forEach(query => {
+      it(`requires channel_id for ${JSON.stringify(query)}`, () => {
+        req.query = { ...query }
+        routes.index(req, res, next)
+        res.sendError.args[0][0].should.equal(401)
+        res.sendError.args[0][1].should.containEql(
+          "Must pass channel_id to view unpublished articles"
+        )
+        Article.where.called.should.equal(false)
+      })
+
+      it(`requires channel access for ${JSON.stringify(query)}`, () => {
+        User.hasChannelAccess = sinon.stub().returns(false)
+        req.query = { ...query, channel_id: "123456" }
+        routes.index(req, res, next)
+        res.sendError.args[0][0].should.equal(401)
+        res.sendError.args[0][1].should.containEql(
+          "Must be a member of this channel"
+        )
+        Article.where.called.should.equal(false)
+      })
+    })
+
+    it("allows published=False for a channel member", () => {
+      User.hasChannelAccess = sinon.stub().returns(true)
+      req.query = { published: "False", channel_id: "123456" }
+      routes.index(req, res, next)
+      res.sendError.called.should.equal(false)
+      Article.where.called.should.equal(true)
+    })
+
     it("allows unpublished for a channel member", () => {
       User.hasChannelAccess = sinon.stub().returns(true)
       req.query.published = "false"
@@ -148,31 +186,137 @@ describe("routes", () => {
     })
   })
 
-  describe("#create", () =>
+  describe("#create", () => {
     it("creates an article with data", () => {
       User.hasChannelAccess = sinon.stub().returns(true)
       req.body.title = "Foo Bar"
       routes.create(req, res)
       Article.save.args[0][3](null, fixtures().articles)
       res.send.args[0][0].title.should.containEql("Top Ten")
-    }))
+    })
+
+    it("does not let the body choose an existing article to overwrite", () => {
+      User.hasChannelAccess = sinon.stub().returns(true)
+      req.body = {
+        id: "5086df098523e60002000c01",
+        _id: "5086df098523e60002000c01",
+        title: "Foo Bar",
+      }
+      routes.create(req, res)
+      const saved = Article.save.args[0][0]
+      saved.should.not.have.property("id")
+      saved.should.not.have.property("_id")
+      saved.title.should.equal("Foo Bar")
+    })
+  })
 
   describe("#update", () => {
-    it("updates an existing article", () => {
-      req.article = fixtures().articles
-      req.body.title = "Foo Bar"
-      routes.create(req, res)
+    const channelA = "5086df098523e60002000a01"
+    const channelB = "5086df098523e60002000b01"
+    const otherArticleId = "5086df098523e60002000c01"
+    // Captured at load: earlier tests replace User.hasChannelAccess for good
+    const realHasChannelAccess = routes.__get__("User").hasChannelAccess
+
+    // Stubbed membership: the logged in user belongs to the given channels
+    const memberOf = (...channels) => {
+      User.hasChannelAccess = sinon.spy((_user, channelId) =>
+        channels.includes(channelId && channelId.toString())
+      )
+    }
+
+    beforeEach(() => {
+      req.article = {
+        _id: new ObjectId("5086df098523e60002000d01"),
+        channel_id: new ObjectId(channelA),
+      }
+      req.body = { title: "Foo Bar" }
+    })
+
+    afterEach(() => {
+      User.hasChannelAccess = realHasChannelAccess
+    })
+
+    it("denies a member of another channel and does not save", () => {
+      memberOf(channelB)
+      req.body = { title: "overwritten", channel_id: channelB }
+      routes.update(req, res, next)
+      res.sendError.args[0][0].should.equal(401)
+      res.sendError.args[0][1].should.equal("Unauthorized")
+      Article.save.called.should.be.false()
+    })
+
+    it("saves for a member of the stored channel, bound to the URL article", () => {
+      memberOf(channelA)
+      routes.update(req, res, next)
+      User.hasChannelAccess.args[0][1].toString().should.equal(channelA)
+      Article.save.args[0][0].id.should.equal(req.article._id.toString())
+      Article.save.args[0][0].title.should.equal("Foo Bar")
       Article.save.args[0][3](null, fixtures().articles)
       res.send.args[0][0].title.should.containEql("Top Ten")
     })
 
-    it("defaults to the logged in user for author_id", () => {
-      req.user = extend(fixtures().users, {
-        _id: new ObjectId("4d8cd73191a5c50ce210002a"),
-      })
-      req.article = fixtures().articles
-      routes.create(req, res)
-      Article.save.args[0][0].author_id.should.equal(req.user._id.toString())
+    it("authorizes partner_channel_id articles against the stored value", () => {
+      memberOf(channelB)
+      req.article = {
+        _id: new ObjectId("5086df098523e60002000d01"),
+        partner_channel_id: new ObjectId(channelA),
+      }
+      routes.update(req, res, next)
+      res.sendError.args[0][0].should.equal(401)
+      Article.save.called.should.be.false()
+    })
+
+    it("denies a member of the stored channel moving it to a non-member channel", () => {
+      memberOf(channelA)
+      req.body = { channel_id: channelB }
+      routes.update(req, res, next)
+      res.sendError.args[0][0].should.equal(401)
+      Article.save.called.should.be.false()
+    })
+
+    it("denies a non-member partner_channel_id target", () => {
+      memberOf(channelA)
+      req.body = { partner_channel_id: channelB }
+      routes.update(req, res, next)
+      res.sendError.args[0][0].should.equal(401)
+      Article.save.called.should.be.false()
+    })
+
+    it("allows a member of both channels to move the article", () => {
+      memberOf(channelA, channelB)
+      req.body = { channel_id: channelB }
+      routes.update(req, res, next)
+      res.sendError.called.should.be.false()
+      Article.save.args[0][0].channel_id.should.equal(channelB)
+      Article.save.args[0][0].id.should.equal(req.article._id.toString())
+    })
+
+    it("overwrites a body id that points at another article", () => {
+      memberOf(channelA)
+      req.body = { id: otherArticleId, title: "Foo Bar" }
+      routes.update(req, res, next)
+      Article.save.args[0][0].id.should.equal(req.article._id.toString())
+      req.body.id.should.equal(otherArticleId)
+    })
+
+    it("allows an admin", () => {
+      User.hasChannelAccess = realHasChannelAccess
+      req.user.type = "Admin"
+      req.user.channel_ids = []
+      req.body = { channel_id: channelB }
+      routes.update(req, res, next)
+      res.sendError.called.should.be.false()
+      Article.save.args[0][0].id.should.equal(req.article._id.toString())
+    })
+
+    it("denies a non-admin when the stored article has no channel", () => {
+      User.hasChannelAccess = realHasChannelAccess
+      req.user.type = "User"
+      req.user.channel_ids = []
+      req.article = { _id: new ObjectId("5086df098523e60002000d01") }
+      routes.update(req, res, next)
+      res.sendError.args[0][0].should.equal(401)
+      Article.save.called.should.be.false()
     })
   })
 
